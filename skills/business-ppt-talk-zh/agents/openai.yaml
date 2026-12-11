@@ -1,0 +1,4 @@
+interface:
+  display_name: "PPT 业务逻辑口播"
+  short_description: "按业务逻辑起草或核对中文 PPT 逐页口播，讲清动作、条件与结论"
+  default_prompt: "请用 $business-ppt-talk-zh 为这份 PPT 起草或核对逐页口播；未指定时长时先给建议时长并确认，最终以把内容讲清楚为准。"

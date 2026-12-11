@@ -1,0 +1,4 @@
+interface:
+  display_name: "用 uv 运行 Python"
+  short_description: "通过 uv 运行脚本和测试，沿用项目已有的依赖清单和环境约定"
+  default_prompt: "使用 $python-via-uv 按当前项目的依赖约定运行 Python 任务。"

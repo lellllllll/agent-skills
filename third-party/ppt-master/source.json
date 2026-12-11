@@ -1,0 +1,14 @@
+{
+  "name": "ppt-master",
+  "upstream": "https://github.com/hugohe3/ppt-master",
+  "subdir": "skills/ppt-master",
+  "version": "v6.11.0",
+  "commit": "f2f03da8f81bea8eec6ab680809fcf106cb20041",
+  "license": "MIT",
+  "venv_dir": "%LOCALAPPDATA%\\codex-tools\\ppt-master",
+  "requirements": "requirements.txt",
+  "description_append": "Do not use for drafting or auditing speaker scripts / narration copy (use business-ppt-talk-zh instead).",
+  "override_anchor": "## Mandatory Load Order",
+  "override_file": "overrides-section.md",
+  "notes": "Upstream package is ~45 MB (13k+ files). Pinned to an explicit release tag and commit SHA; managed outside Git under vendor/ppt-master via scripts/setup.ps1 with local overrides auto-applied."
+}

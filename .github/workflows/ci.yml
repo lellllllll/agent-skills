@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Run skill lint (with PyYAML)
+        run: uv run --no-project --script scripts/lint_skills.py --require-yaml
+
+  windows-setup-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Static analysis on scripts/setup.ps1
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          }
+          $findings = Invoke-ScriptAnalyzer -Path scripts/setup.ps1 -Severity Error,Warning -ExcludeRule PSAvoidUsingWriteHost
+          if ($findings) {
+            $findings | Format-Table -AutoSize | Out-String | Write-Host
+            $errors = @($findings | Where-Object { $_.Severity -eq "Error" })
+            if ($errors.Count -gt 0) {
+              throw "PSScriptAnalyzer reported $($errors.Count) error(s)."
+            }
+          }
+
+      - name: Test setup.ps1 (-SkipThirdParty) in Windows PowerShell 5.1
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmpHome = Join-Path $env:RUNNER_TEMP "home-self"
+          New-Item -ItemType Directory -Path $tmpHome -Force | Out-Null
+          $env:USERPROFILE = $tmpHome
+          $env:LOCALAPPDATA = Join-Path $tmpHome "AppData\Local"
+
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -SkipThirdParty
+          if ($LASTEXITCODE -ne 0) { throw "setup.ps1 -SkipThirdParty failed ($LASTEXITCODE)" }
+
+          $expectedSelf = @(Get-ChildItem -Path skills -Directory | Where-Object { -not $_.Name.StartsWith(".") } | Select-Object -ExpandProperty Name | Sort-Object)
+          foreach ($name in $expectedSelf) {
+            $link = Join-Path $tmpHome ".codex\skills\$name"
+            if (-not (Test-Path -LiteralPath (Join-Path $link "SKILL.md"))) {
+              throw "Missing linked skill: $link"
+            }
+          }
+          $agy = Get-Content (Join-Path $tmpHome ".gemini\config\skills.json") -Raw | ConvertFrom-Json
+          $actual = @($agy.entries[0].include_only | Sort-Object)
+          if (($actual -join ",") -ne ($expectedSelf -join ",")) {
+            throw "skills.json mismatch: expected [$($expectedSelf -join ',')], got [$($actual -join ',')]"
+          }
+
+          # Idempotency check
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -SkipThirdParty
+          if ($LASTEXITCODE -ne 0) { throw "Idempotent setup.ps1 -SkipThirdParty failed ($LASTEXITCODE)" }
+
+      - name: Test setup.ps1 (full pinned third-party + overrides + -Force backup) in PS 5.1
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmpHome = Join-Path $env:RUNNER_TEMP "home-full"
+          New-Item -ItemType Directory -Path $tmpHome -Force | Out-Null
+          $env:USERPROFILE = $tmpHome
+          $env:LOCALAPPDATA = Join-Path $tmpHome "AppData\Local"
+
+          # Pre-create a conflicting real directory to verify backup isolation
+          $conflictDir = Join-Path $tmpHome ".codex\skills\shuorenhua-zh"
+          New-Item -ItemType Directory -Path $conflictDir -Force | Out-Null
+          Set-Content -Path (Join-Path $conflictDir "marker.txt") -Value "old"
+
+          # Without -Force must fail
+          $ErrorActionPreference = "Continue"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -SkipPythonEnv
+          $conflictCode = $LASTEXITCODE
+          $ErrorActionPreference = "Stop"
+          if ($conflictCode -eq 0) { throw "Expected failure when a real directory conflicts without -Force" }
+
+          # With -Force must back up outside .codex\skills and complete full install
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -SkipPythonEnv -Force
+          if ($LASTEXITCODE -ne 0) { throw "setup.ps1 -SkipPythonEnv -Force failed ($LASTEXITCODE)" }
+
+          if (Test-Path (Join-Path $tmpHome ".codex\skills\.backup")) {
+            throw "Backup should not be created inside .codex\skills"
+          }
+          $backups = @(Get-ChildItem -Path (Join-Path $tmpHome ".agent-skills-backup\codex") -Directory -Filter "shuorenhua-zh-*")
+          if ($backups.Count -ne 1) { throw "Expected 1 backup directory under .agent-skills-backup\codex" }
+
+          if (-not (Test-Path "vendor\ppt-master\SKILL.md")) { throw "vendor\ppt-master\SKILL.md missing" }
+          if (-not (Test-Path "vendor\ppt-master\.source-ref")) { throw "vendor\ppt-master\.source-ref missing" }
+          if (-not (Test-Path (Join-Path $tmpHome ".codex\skills\ppt-master\SKILL.md"))) { throw "ppt-master junction missing" }
+
+          uv run --no-project --script scripts/lint_skills.py --require-yaml --skill-md vendor/ppt-master/SKILL.md --expect-name ppt-master
+          if ($LASTEXITCODE -ne 0) { throw "Patched vendor SKILL.md failed validation" }
+
+          # Re-run to verify idempotency on already-fetched vendor
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -SkipPythonEnv
+          if ($LASTEXITCODE -ne 0) { throw "Idempotent full setup.ps1 failed ($LASTEXITCODE)" }
+
+  upstream-drift-check:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Verify overrides still apply cleanly to latest upstream release
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmpHome = Join-Path $env:RUNNER_TEMP "home-drift"
+          New-Item -ItemType Directory -Path $tmpHome -Force | Out-Null
+          $env:USERPROFILE = $tmpHome
+          $env:LOCALAPPDATA = Join-Path $tmpHome "AppData\Local"
+
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -UpgradeThirdParty -SkipPythonEnv -SkipAntigravity
+          if ($LASTEXITCODE -ne 0) { throw "Upstream drift check failed: overrides may no longer match latest release" }
+          git diff --stat third-party/

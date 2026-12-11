@@ -1,0 +1,4 @@
+interface:
+  display_name: "需求确认与对齐"
+  short_description: "先查本地关联资料，提出关键决策问题并与你确认清楚需求边界，再出方案或动手"
+  default_prompt: "请用 $confirm-req 先查证本地关联资料，再多问我几个关键问题确认需求边界，确认清楚后再出方案或继续。"

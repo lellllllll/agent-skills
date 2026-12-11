@@ -1,0 +1,4 @@
+interface:
+  display_name: "评审当前工作"
+  short_description: "按改动轻重和项目依据开展只读评审，先给总体结论，再输出可定位的分级问题与修改建议"
+  default_prompt: "请用 $review-current-work 评审当前工作：先给对象、依据和总体结论，再按改动轻重给出核查范围与分级修改建议。"
