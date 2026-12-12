@@ -67,3 +67,7 @@ powershell -ExecutionPolicy Bypass -File .\agent-skills\scripts\setup.ps1
 
 - **静态体检**：`uv run --no-project --script scripts/lint_skills.py --require-yaml`（Push / PR 自动由 GitHub Actions 执行，Windows CI 同时验证 `scripts/setup.ps1` 及每周一次上游漂移检查）
 - **黄金用例回归**：修改 `SKILL.md` 触发条件、核心规则或第三方覆写后，按 [`evals/cases.md`](evals/cases.md) 抽测触发边界与输出质量，并按 [`evals/results/template.md`](evals/results/template.md) 留存记录
+
+## 分支策略与协作规范
+
+本仓库采用受保护的 `dev` + `main` 双分支工作流（`main` 为稳定发布分支，`dev` 为日常集成分支，禁止直接推送）。详见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。

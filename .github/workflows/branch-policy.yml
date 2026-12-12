@@ -1,0 +1,62 @@
+name: Branch Policy
+
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  branch-policy:
+    name: branch-policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce dual-branch PR source rules
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "Checking PR policy: ${HEAD_REPO}:${HEAD_REF} -> ${BASE_REPO}:${BASE_REF}"
+
+          if [ "${BASE_REF}" = "main" ]; then
+            if [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
+              echo "::error::PRs into 'main' must come from 'dev' (Release PR) or 'hotfix/*' in this repository. Please open your PR against 'dev' instead."
+              exit 1
+            fi
+
+            if [ "${HEAD_REF}" = "dev" ]; then
+              echo "Allowed: Release PR (dev -> main)."
+              {
+                echo "### Release PR (\`dev\` -> \`main\`)"
+                echo "- Ensure CI is green and merge with **Rebase and merge** (linear history)."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              exit 0
+            fi
+
+            if [[ "${HEAD_REF}" =~ ^hotfix/.+ ]]; then
+              echo "Allowed: Emergency Hotfix PR (${HEAD_REF} -> main)."
+              echo "::notice::After merging '${HEAD_REF}' into 'main', remember to sync the fix back into 'dev' immediately."
+              {
+                echo "### Hotfix PR (\`${HEAD_REF}\` -> \`main\`)"
+                echo "- **Required follow-up**: After merging into \`main\`, sync the fix back into \`dev\` (e.g. via a \`sync/*\` PR from \`main\` or cherry-pick) so it is not lost in the next release."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              exit 0
+            fi
+
+            echo "::error::Invalid PR target 'main' from branch '${HEAD_REF}'. 'main' only accepts Release PRs from 'dev' or emergency 'hotfix/*' PRs. Please change the base branch to 'dev'."
+            exit 1
+          fi
+
+          if [ "${BASE_REF}" = "dev" ]; then
+            if [[ ! "${HEAD_REF}" =~ ^(feat|fix|docs|chore|refactor|test|perf|style|ci|build|hotfix|sync)/.+ && "${HEAD_REF}" != "main" ]]; then
+              echo "::notice::Branch '${HEAD_REF}' does not follow recommended prefixes (feat/*, fix/*, docs/*, chore/*, refactor/*, test/*, hotfix/*, sync/*)."
+            fi
+            echo "Allowed: PR (${HEAD_REF} -> dev)."
+            exit 0
+          fi
+
+          echo "Allowed: PR targeting non-protected branch '${BASE_REF}'."
