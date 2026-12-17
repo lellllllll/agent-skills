@@ -654,28 +654,52 @@ foreach ($lt in $linkTargets) {
     }
 }
 
+function Format-ManifestPath {
+    param([string]$Path)
+    if (-not $Path) { return "" }
+    return $Path.Replace('\', '/').TrimEnd('/')
+}
+
 # ---------------------------------------------------------------------------
-# Step 4: Sync Antigravity skills.json (points at the Codex link folder)
+# Step 4: Sync Antigravity skills.json (direct real dirs; avoids NTFS junctions)
 # ---------------------------------------------------------------------------
 if (-not $SkipAntigravity) {
     $agyDir = Join-Path $env:USERPROFILE ".gemini\config"
     $agyConfig = Join-Path $agyDir "skills.json"
     Write-Host "Syncing Antigravity skills.json ($agyConfig):"
 
+    $selfSkillNames = @($allSkills | Where-Object { $_.Kind -eq "self" } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+    $vendorSkillNames = @($allSkills | Where-Object { $_.Kind -eq "vendor" } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+    $skillsEntryPath = Format-ManifestPath -Path $skillsSrc
+    $vendorEntryPath = Format-ManifestPath -Path $vendorRoot
+    $codexEntryPath = Format-ManifestPath -Path $codexRoot
+
+    $desiredSpecs = @()
+    if ($selfSkillNames.Count -gt 0) {
+        $desiredSpecs += [PSCustomObject]@{ Path = $skillsEntryPath; Names = @($selfSkillNames) }
+    }
+    if ($vendorSkillNames.Count -gt 0) {
+        $desiredSpecs += [PSCustomObject]@{ Path = $vendorEntryPath; Names = @($vendorSkillNames) }
+    }
+
     $rawConfig = if (Test-Path -LiteralPath $agyConfig) { [System.IO.File]::ReadAllText($agyConfig, $utf8NoBom) } else { "" }
     if ([string]::IsNullOrWhiteSpace($rawConfig)) {
         New-Item -ItemType Directory -Path $agyDir -Force | Out-Null
+        $createdEntries = @()
+        foreach ($spec in $desiredSpecs) {
+            $createdEntries += [ordered]@{
+                path = $spec.Path
+                include_only = @($spec.Names)
+            }
+        }
         $configObj = [ordered]@{
-            entries = @(
-                [ordered]@{
-                    path = "~/.codex/skills"
-                    include_only = @($skillNames)
-                }
-            )
+            entries = @($createdEntries)
         }
         $formatted = Format-CompactJson -RawJson ($configObj | ConvertTo-Json -Depth 10 -Compress)
         Write-Utf8File -Path $agyConfig -Text ($formatted + "`n")
-        Write-Host "  [created] include_only = $($skillNames -join ', ')"
+        foreach ($spec in $desiredSpecs) {
+            Write-Host "  [created] $($spec.Path) include_only = $($spec.Names -join ', ')"
+        }
     } else {
         $json = $rawConfig | ConvertFrom-Json
         if ($null -eq $json -or -not ($json -is [System.Management.Automation.PSCustomObject])) {
@@ -684,29 +708,86 @@ if (-not $SkipAntigravity) {
         if (-not ($json.PSObject.Properties.Name -contains "entries")) {
             $json | Add-Member -NotePropertyName "entries" -NotePropertyValue @()
         }
-        $entriesList = @($json.entries | Where-Object { $null -ne $_ })
-        $codexEntry = $entriesList | Where-Object { $_.path -eq "~/.codex/skills" } | Select-Object -First 1
 
-        if ($null -eq $codexEntry) {
-            $newEntry = [PSCustomObject]@{
-                path = "~/.codex/skills"
-                include_only = @($skillNames)
-            }
-            $json.entries = @($entriesList + $newEntry)
-            Write-Host "  [added] ~/.codex/skills include_only = $($skillNames -join ', ')"
-        } elseif (-not ($codexEntry.PSObject.Properties.Name -contains "include_only")) {
-            Write-Host "  [ok] ~/.codex/skills entry has no include_only; every linked skill is already visible."
-        } else {
-            $preserved = @()
-            foreach ($existingName in @($codexEntry.include_only)) {
-                if (($existingName -notin $skillNames) -and (Test-Path -LiteralPath (Join-Path $codexRoot $existingName))) {
-                    $preserved += $existingName
+        $matchedPaths = @()
+        $nextEntries = @()
+        foreach ($entry in @($json.entries | Where-Object { $null -ne $_ })) {
+            $normPath = Format-ManifestPath -Path ([string]$entry.path)
+
+            # Migrate legacy ~/.codex/skills junction entry (Antigravity on Windows skips NTFS junctions)
+            if (($normPath -ieq "~/.codex/skills") -or ($normPath -ieq $codexEntryPath)) {
+                if (-not ($entry.PSObject.Properties.Name -contains "include_only")) {
+                    $nextEntries += $entry
+                    continue
                 }
+                $origNames = @($entry.include_only)
+                $remaining = @()
+                foreach ($existingName in $origNames) {
+                    $linkPath = Join-Path $codexRoot $existingName
+                    $linkItem = Get-ItemSafe -Path $linkPath
+                    $isManagedLink = $false
+                    if (($null -ne $linkItem) -and [bool]($linkItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                        $linkTarget = Get-LinkTarget -Item $linkItem
+                        $isManagedLink = Test-ManagedTarget -Target $linkTarget -Prefixes $managedPrefixes
+                    }
+                    if (($existingName -notin $skillNames) -and (-not $isManagedLink) -and (Test-Path -LiteralPath $linkPath)) {
+                        $remaining += $existingName
+                    }
+                }
+                if ($remaining.Count -gt 0) {
+                    $entry.include_only = @($remaining)
+                    $nextEntries += $entry
+                    if ($remaining.Count -lt $origNames.Count) {
+                        Write-Host "  [migrated] $($entry.path) kept non-repo skills: $($remaining -join ', ')"
+                    } else {
+                        Write-Host "  [ok] $($entry.path) kept non-repo skills: $($remaining -join ', ')"
+                    }
+                } else {
+                    Write-Host "  [migrated] removed legacy junction entry $($entry.path)"
+                }
+                continue
             }
-            $codexEntry.include_only = @($preserved + $skillNames)
-            Write-Host "  [synced] include_only = $($codexEntry.include_only -join ', ')"
+
+            $matchedSpec = $desiredSpecs | Where-Object { $_.Path -ieq $normPath } | Select-Object -First 1
+            if ($null -ne $matchedSpec) {
+                if ($matchedSpec.Path -in $matchedPaths) {
+                    continue
+                }
+                $matchedPaths += $matchedSpec.Path
+                $entry.path = $matchedSpec.Path
+                if (-not ($entry.PSObject.Properties.Name -contains "include_only")) {
+                    Write-Host "  [ok] $($matchedSpec.Path) entry has no include_only; every skill in it is already visible."
+                } else {
+                    $entry.include_only = @($matchedSpec.Names)
+                    Write-Host "  [synced] $($matchedSpec.Path) include_only = $($matchedSpec.Names -join ', ')"
+                }
+                $nextEntries += $entry
+                continue
+            }
+
+            if (($normPath -ieq $vendorEntryPath) -and ($vendorSkillNames.Count -eq 0)) {
+                if ($SkipThirdParty) {
+                    $nextEntries += $entry
+                } else {
+                    Write-Host "  [removed] empty vendor entry $($entry.path)"
+                }
+                continue
+            }
+
+            $nextEntries += $entry
         }
 
+        foreach ($spec in $desiredSpecs) {
+            if ($spec.Path -notin $matchedPaths) {
+                $nextEntries += [ordered]@{
+                    path = $spec.Path
+                    include_only = @($spec.Names)
+                }
+                Write-Host "  [added] $($spec.Path) include_only = $($spec.Names -join ', ')"
+            }
+        }
+
+        $json.entries = @($nextEntries)
         $formatted = Format-CompactJson -RawJson ($json | ConvertTo-Json -Depth 10 -Compress)
         Write-Utf8File -Path $agyConfig -Text ($formatted + "`n")
     }
